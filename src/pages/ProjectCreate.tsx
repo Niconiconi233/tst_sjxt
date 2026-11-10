@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Alert,
@@ -12,7 +12,6 @@ import {
   Form,
   Input,
   InputNumber,
-  Radio,
   Row,
   Select,
   Space,
@@ -28,11 +27,12 @@ import { useUserData } from '@/store/userData';
 import { useDict } from '@/store/dictStore';
 import { useAuditors } from '@/store/auditorStore';
 import { usePermission } from '@/utils/permissions';
-import type { AuditProject, AuditType, ProjectLevel } from '@/types';
+import { needsAuditedTarget } from '@/utils/auditType';
+import type { AuditProject, AuditType } from '@/types';
 
 const STEPS = [
   { title: '基本信息', desc: '项目标识与类型' },
-  { title: '审计范围与期间', desc: '对象、期间与重点' },
+  { title: '审计范围与期间', desc: '期间、资金与重点' },
   { title: '组织与资源', desc: '负责人与人员配置' },
   { title: '确认提交', desc: '信息复核与立项' },
 ];
@@ -42,7 +42,7 @@ export default function ProjectCreate() {
   const { message, modal } = App.useApp();
   const { currentUser } = useAuth();
   const { addProject } = useUserData();
-  const { labels } = useDict();
+  const { labels, remarkOf } = useDict();
   const { auditors } = useAuditors();
   const { can } = usePermission();
   const [form] = Form.useForm();
@@ -50,12 +50,32 @@ export default function ProjectCreate() {
   const [snapshot, setSnapshot] = useState<Record<string, any>>({});
   const [submitting, setSubmitting] = useState(false);
 
-  // 审计类型、单位性质、项目级别、审计事项均取自后端字典
+  // 审计类型、单位性质、重点审计事项均取自后端字典（项目级别已停用，不再读取）
   const auditTypes = labels('audit_type');
   const unitNatures = labels('unit_nature');
-  const projectLevels = labels('project_level');
 
   const auditType = Form.useWatch('auditType', form) ?? (snapshot.auditType as AuditType);
+  /** 该审计类型是否针对「人」——对人要登记被审计对象，对事则置灰禁用 */
+  const needTarget = needsAuditedTarget(auditType ?? '', auditType ? remarkOf('audit_type', auditType) : '');
+  /** 审计期间（用于自动推算计划工作日） */
+  const period = Form.useWatch('period', form);
+
+  // 切换到「对事」类型时清掉已填的被审计对象，避免残留脏数据
+  useEffect(() => {
+    if (!needTarget) form.setFieldValue('auditedTarget', '');
+  }, [needTarget, form]);
+
+  /** 计划工作日 = 审计期间的自然日数（含首尾），期间一变就重算，仍可手动调整 */
+  const autoDays = useMemo(() => {
+    if (!period?.[0] || !period?.[1]) return 0;
+    const days = dayjs(period[1]).diff(dayjs(period[0]), 'day') + 1;
+    return days > 0 ? days : 0;
+  }, [period]);
+
+  useEffect(() => {
+    if (autoDays > 0) form.setFieldValue('budget', Math.min(autoDays, 3650));
+  }, [autoDays, form]);
+
   const keyItemOptions = useMemo(
     () =>
       auditType
@@ -74,8 +94,8 @@ export default function ProjectCreate() {
   );
 
   const STEP_FIELDS: string[][] = [
-    ['name', 'code', 'year', 'auditType', 'level', 'auditedUnit', 'unitNature'],
-    ['period', 'fieldPeriod', 'budget', 'fundScale', 'objective', 'keyItems'],
+    ['name', 'code', 'year', 'auditType', 'auditedTarget', 'auditedUnit', 'unitNature'],
+    ['period', 'budget', 'fundScale', 'objective', 'keyItems'],
     ['ownerId', 'leaderId', 'deputyLeaderId', 'needExpert', 'expertNote', 'tags'],
     [],
   ];
@@ -107,13 +127,16 @@ export default function ProjectCreate() {
       auditedUnit: all.auditedUnit,
       unitNature: all.unitNature,
       auditType: all.auditType,
-      level: all.level,
+      // 项目级别已停用，不再写入；「对人」的审计类型才登记被审计对象
+      auditedTarget: needTarget ? (all.auditedTarget ?? '') : '',
       status: '筹备中',
       year: all.year,
       periodStart: fmt(all.period?.[0]),
       periodEnd: fmt(all.period?.[1]),
-      fieldStart: fmt(all.fieldPeriod?.[0]),
-      fieldEnd: fmt(all.fieldPeriod?.[1]),
+      // 现场审计期间已并入审计期间：两个字段同步写入，保证既有时间线展示与
+      // ${现场审计期间} 等占位符仍有值
+      fieldStart: fmt(all.period?.[0]),
+      fieldEnd: fmt(all.period?.[1]),
       budget: all.budget,
       ownerName: owner?.name ?? currentUser?.name ?? '',
       ownerId: all.ownerId,
@@ -205,7 +228,6 @@ export default function ProjectCreate() {
           requiredMark
           initialValues={{
             year: 2026,
-            level: projectLevels[1] ?? projectLevels[0],
             unitNature: unitNatures[0],
             auditType: auditTypes[0],
             needExpert: false,
@@ -250,14 +272,18 @@ export default function ProjectCreate() {
                 </Form.Item>
               </Col>
               <Col span={6}>
-                <Form.Item name="level" label="项目级别">
-                  <Radio.Group
-                    optionType="button"
-                    buttonStyle="solid"
-                    options={(projectLevels as ProjectLevel[]).map((l) => ({
-                      label: l,
-                      value: l,
-                    }))}
+                <Form.Item
+                  name="auditedTarget"
+                  label="被审计对象"
+                  tooltip="审计类型为「对人」（如经济责任审计、离任审计）时必填，填领导干部姓名及职务；对事审计无需填写"
+                  rules={needTarget ? [{ required: true, message: '请输入被审计对象' }] : []}
+                >
+                  <Input
+                    disabled={!needTarget}
+                    placeholder={
+                      needTarget ? '如：张三同志（XX局局长、党组书记）' : '该类型对事审计，无需填写'
+                    }
+                    allowClear
                   />
                 </Form.Item>
               </Col>
@@ -291,26 +317,26 @@ export default function ProjectCreate() {
           {/* ---------------- Step 2 ---------------- */}
           <div style={{ display: step === 1 ? 'block' : 'none' }}>
             <Row gutter={16}>
-              <Col span={8}>
-                <Form.Item name="period" label="审计期间" rules={[{ required: true, message: '请选择审计期间' }]}>
+              <Col span={10}>
+                <Form.Item
+                  name="period"
+                  label="审计期间"
+                  rules={[{ required: true, message: '请选择审计期间' }]}
+                  extra="审计实施起止时间，计划工作日按此自动计算"
+                >
                   <DatePicker.RangePicker style={{ width: '100%' }} placeholder={['开始日期', '结束日期']} />
                 </Form.Item>
               </Col>
-              <Col span={8}>
+              <Col span={7}>
                 <Form.Item
-                  name="fieldPeriod"
-                  label="现场审计期间"
-                  rules={[{ required: true, message: '请选择现场审计期间' }]}
+                  name="budget"
+                  label="计划工作日"
+                  extra={autoDays > 0 ? `已按审计期间自动计算：含首尾共 ${autoDays} 天，可手动调整` : '选择审计期间后自动计算'}
                 >
-                  <DatePicker.RangePicker style={{ width: '100%' }} placeholder={['进点日期', '撤离日期']} />
+                  <InputNumber style={{ width: '100%' }} min={1} max={3650} addonAfter="天" />
                 </Form.Item>
               </Col>
-              <Col span={4}>
-                <Form.Item name="budget" label="计划工作日">
-                  <InputNumber style={{ width: '100%' }} min={1} max={365} addonAfter="天" />
-                </Form.Item>
-              </Col>
-              <Col span={4}>
+              <Col span={7}>
                 <Form.Item name="fundScale" label="涉及资金规模">
                   <InputNumber style={{ width: '100%' }} min={0} addonAfter="万元" />
                 </Form.Item>
@@ -411,21 +437,14 @@ export default function ProjectCreate() {
               <Descriptions.Item label="项目编号">{val.code || '—'}</Descriptions.Item>
               <Descriptions.Item label="立项年度">{val.year || '—'}</Descriptions.Item>
               <Descriptions.Item label="审计类型">{val.auditType || '—'}</Descriptions.Item>
-              <Descriptions.Item label="项目级别">{val.level || '—'}</Descriptions.Item>
+              <Descriptions.Item label="被审计对象">{val.auditedTarget || '—'}</Descriptions.Item>
               <Descriptions.Item label="被审计单位">
                 {val.auditedUnit || '—'}
                 {val.unitNature ? `（${val.unitNature}）` : ''}
               </Descriptions.Item>
-              <Descriptions.Item label="审计期间">
+              <Descriptions.Item label="审计期间" span={2}>
                 {val.period
                   ? `${dayjs(val.period[0]).format('YYYY-MM-DD')} ~ ${dayjs(val.period[1]).format('YYYY-MM-DD')}`
-                  : '—'}
-              </Descriptions.Item>
-              <Descriptions.Item label="现场审计期间">
-                {val.fieldPeriod
-                  ? `${dayjs(val.fieldPeriod[0]).format('YYYY-MM-DD')} ~ ${dayjs(
-                      val.fieldPeriod[1],
-                    ).format('YYYY-MM-DD')}`
                   : '—'}
               </Descriptions.Item>
               <Descriptions.Item label="计划工作日">{val.budget ? `${val.budget} 天` : '—'}</Descriptions.Item>

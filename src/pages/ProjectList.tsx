@@ -33,7 +33,7 @@ import { ProjectStatusTag } from '@/components/BizTag';
 import { useUserData } from '@/store/userData';
 import { usePermission } from '@/utils/permissions';
 import { bizColors } from '@/theme';
-import type { AuditProject, AuditType, ProjectLevel, ProjectStatus } from '@/types';
+import type { AuditProject, AuditType, ProjectStatus } from '@/types';
 
 const AUDIT_TYPES: AuditType[] = [
   '预算执行审计',
@@ -45,7 +45,6 @@ const AUDIT_TYPES: AuditType[] = [
   '跟踪审计',
 ];
 const STATUSES: ProjectStatus[] = ['筹备中', '实施中', '报告阶段', '整改跟踪', '已归档'];
-const LEVELS: ProjectLevel[] = ['一级', '二级', '三级'];
 
 export default function ProjectList() {
   const navigate = useNavigate();
@@ -57,7 +56,6 @@ export default function ProjectList() {
   const [year, setYear] = useState<number | undefined>();
   const [type, setType] = useState<AuditType | undefined>();
   const [status, setStatus] = useState<ProjectStatus | undefined>();
-  const [level, setLevel] = useState<ProjectLevel | undefined>();
   const [quick, setQuick] = useState<string>('全部');
 
   const filtered = useMemo(() => {
@@ -66,21 +64,19 @@ export default function ProjectList() {
       if (year && p.year !== year) return false;
       if (type && p.auditType !== type) return false;
       if (status && p.status !== status) return false;
-      if (level && p.level !== level) return false;
       if (quick === '在办' && !['实施中', '报告阶段'].includes(p.status)) return false;
       if (quick === '本年' && p.year !== 2026) return false;
       if (quick === '未完成组' && p.groupCount === 0) return false;
       if (quick === '超期预警' && p.progress < 60 && p.status === '实施中') return false;
       return true;
     });
-  }, [keyword, year, type, status, level, quick]);
+  }, [keyword, year, type, status, quick]);
 
   const reset = () => {
     setKeyword('');
     setYear(undefined);
     setType(undefined);
     setStatus(undefined);
-    setLevel(undefined);
     setQuick('全部');
   };
 
@@ -130,7 +126,14 @@ export default function ProjectList() {
       ),
     },
     { title: '审计类型', dataIndex: 'auditType', key: 'auditType', width: 110, render: (v) => <Tag style={{ fontSize: 11, marginInlineEnd: 0 }}>{v}</Tag> },
-    { title: '级别', dataIndex: 'level', key: 'level', width: 70 },
+    {
+      title: '被审计对象',
+      dataIndex: 'auditedTarget',
+      key: 'auditedTarget',
+      width: 120,
+      ellipsis: true,
+      render: (v?: string) => (v ? <span style={{ fontSize: 12 }}>{v}</span> : <span className="text-muted">—</span>),
+    },
     {
       title: '状态',
       dataIndex: 'status',
@@ -153,12 +156,12 @@ export default function ProjectList() {
       ),
     },
     {
-      title: '现场期间',
-      key: 'field',
+      title: '审计期间',
+      key: 'period',
       width: 170,
       render: (_, r) => (
         <span className="text-muted" style={{ fontSize: 12 }}>
-          {r.fieldStart} ~ {r.fieldEnd}
+          {r.periodStart} ~ {r.periodEnd}
         </span>
       ),
     },
@@ -326,14 +329,6 @@ export default function ProjectList() {
               value={status}
               onChange={setStatus}
               options={STATUSES.map((s) => ({ label: s, value: s }))}
-            />
-            <Select
-              placeholder="项目级别"
-              allowClear
-              style={{ width: 110 }}
-              value={level}
-              onChange={setLevel}
-              options={LEVELS.map((l) => ({ label: l, value: l }))}
             />
             <DatePicker.RangePicker size="small" style={{ width: 230 }} placeholder={['立项起', '立项止']} />
           </div>

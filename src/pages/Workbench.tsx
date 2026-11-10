@@ -143,7 +143,7 @@ export default function Workbench() {
                   actions={[
                     <Space key="a" size={6}>
                       <span className="text-muted" style={{ fontSize: 11 }}>
-                        {p.fieldStart} ~ {p.fieldEnd}
+                        {p.periodStart} ~ {p.periodEnd}
                       </span>
                       <ProjectStatusTag status={p.status} />
                     </Space>,

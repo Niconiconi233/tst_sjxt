@@ -95,7 +95,13 @@ export interface AuditProject {
   /** 被审计单位性质 */
   unitNature: string;
   auditType: AuditType;
-  level: ProjectLevel;
+  /**
+   * 项目级别。实际工作中不再区分，新建项目不再填写；
+   * 保留字段仅为兼容历史数据与已有展示逻辑。
+   */
+  level?: ProjectLevel;
+  /** 被审计对象：仅「对人」的审计类型（经济责任、离任等）需要，填领导干部姓名及职务 */
+  auditedTarget?: string;
   status: ProjectStatus;
   /** 立项年度 */
   year: number;
@@ -103,9 +109,12 @@ export interface AuditProject {
   periodStart: string;
   /** 审计期间止 */
   periodEnd: string;
-  /** 现场开始 */
+  /**
+   * 现场开始。现场审计期间已并入审计期间（新建时与 periodStart 同值），
+   * 保留字段供既有展示与 ${现场审计期间} 等占位符使用。
+   */
   fieldStart: string;
-  /** 现场结束 */
+  /** 现场结束，口径同 fieldStart */
   fieldEnd: string;
   /** 计划工作日报送期限 */
   budget?: number;

@@ -76,6 +76,7 @@ export default function ProjectDetail() {
     form.setFieldsValue({
       name: project.name,
       auditedUnit: project.auditedUnit,
+      auditedTarget: project.auditedTarget,
       status: project.status,
       progress: project.progress,
       remark: project.remark,
@@ -241,16 +242,18 @@ export default function ProjectDetail() {
               <Tag color="blue" style={{ fontSize: 11, marginInlineEnd: 0 }}>
                 {project.auditType}
               </Tag>
-              <Tag style={{ fontSize: 11, marginInlineEnd: 0 }}>
-                {project.level}项目
-              </Tag>
+              {project.auditedTarget ? (
+                <Tag color="geekblue" style={{ fontSize: 11, marginInlineEnd: 0 }}>
+                  对象：{project.auditedTarget}
+                </Tag>
+              ) : null}
             </h3>
             <div className="detail-hero__meta">
               <span>文号：{project.code}</span>
               <span>被审计单位：{project.auditedUnit}</span>
               <span>负责人：{project.ownerName}</span>
               <span>
-                现场期间：{project.fieldStart} ~ {project.fieldEnd}
+                审计期间：{project.periodStart} ~ {project.periodEnd}
               </span>
             </div>
           </div>
@@ -329,12 +332,9 @@ export default function ProjectDetail() {
                       <Descriptions.Item label="项目编号">{project.code}</Descriptions.Item>
                       <Descriptions.Item label="立项年度">{project.year} 年</Descriptions.Item>
                       <Descriptions.Item label="审计类型">{project.auditType}</Descriptions.Item>
-                      <Descriptions.Item label="项目级别">{project.level}</Descriptions.Item>
+                      <Descriptions.Item label="被审计对象">{project.auditedTarget ?? '—'}</Descriptions.Item>
                       <Descriptions.Item label="审计期间">
                         {project.periodStart} ~ {project.periodEnd}
-                      </Descriptions.Item>
-                      <Descriptions.Item label="现场期间">
-                        {project.fieldStart} ~ {project.fieldEnd}
                       </Descriptions.Item>
                       <Descriptions.Item label="计划工作日">{project.budget ?? '—'} 天</Descriptions.Item>
                       <Descriptions.Item label="立项时间">{project.createdAt}</Descriptions.Item>
@@ -374,7 +374,7 @@ export default function ProjectDetail() {
                       items={[
                         { color: 'green', children: <>立项登记 · {project.createdAt}</> },
                         { color: 'green', children: <>审计组成立 · 2026-02-20</> },
-                        { color: 'blue', children: <>审计进点 · {project.fieldStart}</> },
+                        { color: 'blue', children: <>审计实施 · {project.periodStart}</> },
                         {
                           color: project.progress >= 90 ? 'green' : 'blue',
                           children: <>现场实施 · 进度 {project.progress}%</>,
@@ -533,6 +533,13 @@ export default function ProjectDetail() {
           </Form.Item>
           <Form.Item name="auditedUnit" label="被审计单位">
             <Input />
+          </Form.Item>
+          <Form.Item
+            name="auditedTarget"
+            label="被审计对象"
+            tooltip="经济责任、离任等「对人」的审计类型填写领导干部姓名及职务；对事审计可留空"
+          >
+            <Input placeholder="如：张三同志（XX局局长、党组书记）" allowClear />
           </Form.Item>
           <Row gutter={12}>
             <Col span={12}>

@@ -612,8 +612,9 @@ export default function GroupCreate() {
                       <span>被审计单位：{project.auditedUnit}</span>
                       <span>审计类型：{project.auditType}</span>
                       <span>
-                        现场期间：{project.fieldStart} ~ {project.fieldEnd}
+                        审计期间：{project.periodStart} ~ {project.periodEnd}
                       </span>
+                      {project.auditedTarget ? <span>被审计对象：{project.auditedTarget}</span> : null}
                       <span>已建组：{groups.filter((g) => g.projectId === project.id).length} 个</span>
                     </Space>
                   }
