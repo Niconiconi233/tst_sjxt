@@ -192,8 +192,9 @@ export default function DocumentCreate() {
       title: (form.getFieldValue('title') as string) ?? '',
       docNo: (form.getFieldValue('code') as string) ?? '',
       issueDate: dayjs().format('YYYY-MM-DD'),
+      currentUser: currentUser?.name,
     });
-  }, [org, selectedProject, groups, tplGroupId, form]);
+  }, [org, selectedProject, groups, tplGroupId, form, currentUser?.name]);
 
   /** 手填值覆盖自动取值（提交时与最终上下文合并） */
   const setExtra = (key: string, value: string) =>
@@ -295,6 +296,7 @@ export default function DocumentCreate() {
           title: val.title,
           docNo: doc.code,
           issueDate: dayjs().format('YYYY-MM-DD'),
+          currentUser: currentUser?.name,
         });
         const filled = await fillDocxTemplate(payload.blob, { ...finalCtx, ...extraVars });
         const bytes = new Uint8Array(await filled.blob.arrayBuffer());

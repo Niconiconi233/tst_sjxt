@@ -209,8 +209,19 @@ export default function GroupCreate() {
         title: noticeTitleValue,
         docNo: noticeNoValue,
         issueDate: noticeDate.format('YYYY-MM-DD'),
+        currentUser: currentUser?.name,
       }),
-    [org, project, base, members, discipline, noticeTitleValue, noticeNoValue, noticeDate],
+    [
+      org,
+      project,
+      base,
+      members,
+      discipline,
+      noticeTitleValue,
+      noticeNoValue,
+      noticeDate,
+      currentUser?.name,
+    ],
   );
 
   /** 手填值覆盖自动取值（使用者可能想临时改某处表述） */

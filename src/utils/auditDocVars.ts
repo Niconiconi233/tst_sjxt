@@ -181,6 +181,13 @@ export const DOC_VAR_DEFS: DocVarDef[] = [
     desc: '组建时填写的廉政与纪律要求全文',
     sample: '严格遵守审计"八不准"工作纪律……',
   },
+  {
+    key: '当前人员',
+    label: '当前人员',
+    group: '审计组',
+    desc: '生成文书时登录系统的人员姓名，适合「填报人 / 经办人 / 审计人员」等落款',
+    sample: '张建国',
+  },
   // ---------------- 文书信息 ----------------
   { key: '文件标题', label: '文件标题', group: '文书信息', desc: '生成时填写或自动生成的标题', sample: '关于对市交通运输局2025年度预算执行审计的通知' },
   { key: '文号', label: '文号', group: '文书信息', desc: '生成时填写的发文字号', sample: '审通〔2026〕015号' },
@@ -226,6 +233,8 @@ export interface AuditDocVarContext {
   docNo?: string;
   /** 发文日期（任意可被 dayjs 解析的字符串） */
   issueDate?: string;
+  /** 当前登录系统的用户姓名（填充「当前人员」） */
+  currentUser?: string;
 }
 
 /** 按上下文构建全部变量；取不到的字段返回空串（由界面提示手填） */
@@ -289,6 +298,7 @@ export function buildAuditDocVars(ctx: AuditDocVarContext): Record<string, strin
     成立日期: cnDate(g.establishDate),
     计划撤离日期: cnDate(g.planEndDate),
     廉政纪律要求: g.disciplineNote ?? '',
+    当前人员: ctx.currentUser ?? '',
 
     文件标题: ctx.title ?? '',
     文号: ctx.docNo ?? '',
