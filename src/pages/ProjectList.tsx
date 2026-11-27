@@ -105,6 +105,11 @@ export default function ProjectList() {
               {r.name}
             </Typography.Link>
           </Tooltip>
+          {r.shared && (
+            <Tag color="purple" style={{ fontSize: 10, marginInlineStart: 6, marginInlineEnd: 0 }}>
+              组长同步
+            </Tag>
+          )}
           <div className="text-muted mono" style={{ marginTop: 2 }}>
             {r.code}
           </div>

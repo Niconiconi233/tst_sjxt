@@ -14,9 +14,13 @@ use std::sync::Mutex;
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub db_path: PathBuf,
+    /// 局域网同步服务句柄（组长端邀请成员时启动）
+    pub share_server: Mutex<Option<crate::share::ShareServerHandle>>,
+    /// 成员端的实时订阅句柄（SSE 长连接，失败自动降级为轮询）
+    pub share_watch: Mutex<Option<crate::share::WatchHandle>>,
 }
 
-const MIGRATION_SQL: &str = r#"
+pub(crate) const MIGRATION_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
     id            TEXT PRIMARY KEY,
     name          TEXT NOT NULL,
@@ -88,6 +92,40 @@ CREATE TABLE IF NOT EXISTS todos (
     deleted_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_todos_owner ON todos(owner_id);
+
+-- 局域网审计组同步：一次性邀请码（组长端生成，成员验码即入组）
+CREATE TABLE IF NOT EXISTS group_invites (
+    id         TEXT PRIMARY KEY,
+    owner_id   TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    group_id   TEXT NOT NULL DEFAULT '',
+    code       TEXT NOT NULL,
+    used       INTEGER NOT NULL DEFAULT 0,
+    used_by    TEXT,
+    used_at    TEXT,
+    revoked    INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    -- 名额上限：0 = 不限人数（一个码拉齐整个审计组）
+    max_uses   INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_invites_owner ON group_invites(owner_id, project_id);
+CREATE INDEX IF NOT EXISTS idx_invites_code ON group_invites(owner_id, code);
+
+-- 邀请码加入记录：一个邀请码可被多人使用，每人一行、各带一个 memberToken。
+-- 之后 sync / progress 都用 token 定位「我」，不再依赖「一码一人」。
+CREATE TABLE IF NOT EXISTS invite_members (
+    id         TEXT PRIMARY KEY,
+    invite_id  TEXT NOT NULL,
+    owner_id   TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    code       TEXT NOT NULL,
+    auditor_id TEXT NOT NULL,
+    token      TEXT NOT NULL,
+    joined_at  TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_invite_members_one ON invite_members(invite_id, auditor_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_invite_members_token ON invite_members(token);
 
 -- 业务字典：部门、职务、角色、审计类型、文件类别与模板等可配置下拉项。
 -- 全库共享（不带 owner_id），由「系统设置 → 字典与模板配置」维护。
@@ -190,6 +228,18 @@ fn ensure_dict_file_columns(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// 旧库补列：邀请码名额上限。
+/// 新库由 CREATE TABLE 直接带，旧库只能 ALTER；两处都要保留，删了旧库升级会失败。
+fn ensure_invite_columns(conn: &Connection) -> rusqlite::Result<()> {
+    if !has_column(conn, "group_invites", "max_uses") {
+        conn.execute(
+            "ALTER TABLE group_invites ADD COLUMN max_uses INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 impl AppState {
     /// 打开（或创建）数据库并完成建表
     pub fn new(path: PathBuf) -> rusqlite::Result<Self> {
@@ -206,12 +256,21 @@ impl AppState {
         conn.execute_batch(MIGRATION_SQL)?;
         ensure_deleted_at_columns(&conn)?;
         ensure_dict_file_columns(&conn)?;
+        ensure_invite_columns(&conn)?;
         // 首次建库时播种业务字典与人员名册默认值（已存在的条目不会被覆盖）
-        crate::dict::seed_defaults(&conn)?;
-        crate::auditors::seed_defaults(&conn)?;
+        // 播种只是「补齐默认值」，失败不应该让整个应用起不来：
+        // 一旦这里返回 Err，Tauri 的 setup 钩子会 panic，用户看到的是「双击无反应」。
+        if let Err(e) = crate::dict::seed_defaults(&conn) {
+            eprintln!("[db] 字典默认值播种失败（已跳过，应用继续启动）：{e}");
+        }
+        if let Err(e) = crate::auditors::seed_defaults(&conn) {
+            eprintln!("[db] 人员名册默认值播种失败（已跳过，应用继续启动）：{e}");
+        }
         Ok(Self {
             db: Mutex::new(conn),
             db_path: path,
+            share_server: Mutex::new(None),
+            share_watch: Mutex::new(None),
         })
     }
 }

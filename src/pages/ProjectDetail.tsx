@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   App,
@@ -30,12 +30,16 @@ import {
   EditOutlined,
   ExportOutlined,
   FileAddOutlined,
+  SyncOutlined,
   TeamOutlined,
   UsergroupAddOutlined,
 } from '@ant-design/icons';
 import { AuditorCell, ProjectStatusTag, RoleTag } from '@/components/BizTag';
 import { useUserData } from '@/store/userData';
+import { useAuth } from '@/store/authStore';
 import { usePermission } from '@/utils/permissions';
+import { backend, isTauriRuntime } from '@/services/backend';
+import { applyRemoteSnapshot } from '@/utils/sharedSync';
 import { bizColors } from '@/theme';
 import type { AuditProject, GroupMember, ProjectStatus, SecretLevel } from '@/types';
 
@@ -64,11 +68,14 @@ export default function ProjectDetail() {
   const { message } = App.useApp();
   const [tab, setTab] = useState('overview');
 
-  const { projects, groups, documents, updateProject, removeProject } = useUserData();
+  const { projects, groups, documents, updateProject, removeProject, addProject, addGroup, updateGroup } =
+    useUserData();
   const { can } = usePermission();
+  const { currentUser } = useAuth();
 
   const [editOpen, setEditOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [form] = Form.useForm<Partial<AuditProject>>();
 
   const openEdit = () => {
@@ -107,10 +114,73 @@ export default function ProjectDetail() {
   const projectGroups = useMemo(() => groups.filter((g) => g.projectId === id), [id, groups]);
   const projectDocs = useMemo(() => documents.filter((d) => d.projectId === id), [id, documents]);
 
+  /**
+   * 成员端：从组长端拉最新项目 + 审计组。
+   * 「加入时组长还没保存审计组」的情形全靠这个入口 —— 没有它，成员端
+   * 既没有组可点，也就无处刷新，审计组台账会一直是空的。
+   */
+  const syncFromLeader = async () => {
+    const meta = project?.shared;
+    if (!meta) return;
+    setSyncing(true);
+    try {
+      const resp = await backend.syncRemoteGroup(meta.host, meta.code, meta.memberToken);
+      const res = applyRemoteSnapshot({
+        resp,
+        meta,
+        myName: currentUser?.name,
+        projects,
+        groups,
+        addProject,
+        updateProject,
+        addGroup,
+        updateGroup,
+      });
+      if (res.groupId) {
+        message.success(res.memberAdded ? '已同步审计组，并把你加入了组' : '已同步组长端的审计组与分工');
+      } else {
+        message.info('已同步项目信息；组长还没保存审计组，保存后再点一次');
+      }
+    } catch (err) {
+      message.error(String(err));
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   const members: GroupMember[] = useMemo(
     () => projectGroups.flatMap((g) => g.members),
     [projectGroups],
   );
+
+  /* 成员端停在项目页等组长建组时，靠实时通道自动把组拉下来 */
+  const syncRef = useRef(syncFromLeader);
+  syncRef.current = syncFromLeader;
+  useEffect(() => {
+    const meta = project?.shared;
+    if (!meta || !isTauriRuntime()) return;
+    let alive = true;
+    let un: (() => void) | null = null;
+    void backend.startRemoteWatch(meta.host, meta.code, meta.memberToken).catch(() => {});
+    void (async () => {
+      try {
+        const { listen } = await import('@tauri-apps/api/event');
+        const off = await listen('share:remote-change', () => {
+          if (alive) void syncRef.current();
+        });
+        if (alive) un = off as unknown as () => void;
+        else off();
+      } catch {
+        /* 非桌面环境 */
+      }
+    })();
+    return () => {
+      alive = false;
+      un?.();
+      void backend.stopRemoteWatch().catch(() => {});
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project?.shared?.host, project?.shared?.code, project?.shared?.memberToken]);
 
   if (!project) {
     return (
@@ -247,6 +317,11 @@ export default function ProjectDetail() {
                   对象：{project.auditedTarget}
                 </Tag>
               ) : null}
+              {project.shared && (
+                <Tag color="purple" style={{ fontSize: 11, marginInlineEnd: 0 }}>
+                  组长同步 · 只读
+                </Tag>
+              )}
             </h3>
             <div className="detail-hero__meta">
               <span>文号：{project.code}</span>
@@ -255,15 +330,35 @@ export default function ProjectDetail() {
               <span>
                 审计期间：{project.periodStart} ~ {project.periodEnd}
               </span>
+              {project.shared && <span>组长：{project.shared.leaderName}</span>}
             </div>
           </div>
           <Space>
-            {can('project:edit') && (
+            {project.shared && (
+              <>
+                <Button
+                  icon={<SyncOutlined spin={syncing} />}
+                  loading={syncing}
+                  onClick={() => void syncFromLeader()}
+                >
+                  同步组长数据
+                </Button>
+                {projectGroups[0] && (
+                  <Button
+                    icon={<TeamOutlined />}
+                    onClick={() => navigate(`/groups/${projectGroups[0].id}`)}
+                  >
+                    查看审计组
+                  </Button>
+                )}
+              </>
+            )}
+            {!project.shared && can('project:edit') && (
               <Button icon={<EditOutlined />} onClick={openEdit}>
                 编辑
               </Button>
             )}
-            {can('group:create') && (
+            {!project.shared && can('group:create') && (
               <Button
                 icon={<UsergroupAddOutlined />}
                 onClick={() => navigate(`/groups/new?project=${project.id}`)}
@@ -271,7 +366,7 @@ export default function ProjectDetail() {
                 组建审计组
               </Button>
             )}
-            {can('doc:create') && (
+            {!project.shared && can('doc:create') && (
               <Button
                 icon={<FileAddOutlined />}
                 onClick={() => navigate(`/documents/new?project=${project.id}`)}
@@ -279,7 +374,7 @@ export default function ProjectDetail() {
                 起草文件
               </Button>
             )}
-            {can('project:delete') && (
+            {!project.shared && can('project:delete') && (
               <Popconfirm
                 title="删除该审计项目？"
                 description="项目下的审计组与工作文件将一并删除，操作不可恢复。"

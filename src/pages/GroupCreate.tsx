@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Alert,
@@ -20,6 +20,7 @@ import {
   Switch,
   Table,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
 import type { TableProps } from 'antd';
@@ -38,6 +39,7 @@ import dayjs from 'dayjs';
 import { AuditorCell, BusyTag, RoleTag } from '@/components/BizTag';
 import AuditorPicker from '@/components/AuditorPicker';
 import DocVarHelpModal from '@/components/DocVarHelpModal';
+import InviteMembersModal from '@/components/InviteMembersModal';
 import { useAuth } from '@/store/authStore';
 import { useUserData } from '@/store/userData';
 import { useDict } from '@/store/dictStore';
@@ -86,6 +88,12 @@ export default function GroupCreate() {
   const [officerId, setOfficerId] = useState<string | undefined>();
   const [members, setMembers] = useState<GroupMember[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+
+  /** 邀请码加入的成员 → 追加进成员列表（随组一起保存） */
+  const addInvitedMember = useCallback((m: GroupMember) => {
+    setMembers((prev) => (prev.some((x) => x.memberId === m.memberId) ? prev : [...prev, m]));
+  }, []);
   const [discipline, setDiscipline] = useState(
     '严格遵守审计"八不准"工作纪律，实行审计组廉政承诺制，不得接受被审计单位宴请、礼品及任何形式的利益输送。',
   );
@@ -721,6 +729,11 @@ export default function GroupCreate() {
                 <Button type="primary" icon={<UserAddOutlined />} size="small" onClick={() => setPickerOpen(true)}>
                   从人员库添加成员
                 </Button>
+                <Tooltip title={project ? '成员在本人电脑上输入邀请码即可加入，资料自动进入名册' : '请先在第一步选择审计项目'}>
+                  <Button icon={<TeamOutlined />} size="small" disabled={!project} onClick={() => setInviteOpen(true)}>
+                    邀请成员加入
+                  </Button>
+                </Tooltip>
                 <span className="text-muted" style={{ fontSize: 12 }}>
                   当前成员 {members.length} 人
                 </span>
@@ -1103,6 +1116,16 @@ export default function GroupCreate() {
         found={noticeScan === 'done' ? noticeVars : undefined}
         templateName={noticeAllTemplates.find((t) => t.id === noticeTplId)?.label}
       />
+
+      {project && (
+        <InviteMembersModal
+          open={inviteOpen}
+          onClose={() => setInviteOpen(false)}
+          project={project}
+          existingMemberIds={members.map((m) => m.memberId)}
+          onMemberJoined={addInvitedMember}
+        />
+      )}
     </div>
   );
 }

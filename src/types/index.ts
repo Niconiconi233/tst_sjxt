@@ -49,6 +49,33 @@ export interface Auditor {
   avatarColor: string;
 }
 
+/** 局域网同步：成员端保存的「来自组长」共享元数据 */
+export interface SharedMeta {
+  /** 组长地址（IP:端口），后续 sync / progress 都用它 */
+  host: string;
+  /** 加入时使用的邀请码（服务端凭它识别成员身份） */
+  code: string;
+  /**
+   * 成员身份令牌。邀请码是多人共用的，token 才是「我是谁」的凭据；
+   * sync / progress 都带它。早期数据没有该字段时服务端退回按邀请码匹配。
+   */
+  memberToken?: string;
+  leaderName: string;
+  orgName: string;
+  joinedAt: string;
+  lastSyncAt?: string;
+  /** 加入时映射到本机名册的「我」的 auditor id */
+  selfAuditorId?: string;
+}
+
+/** 成员填报的审计事项进度（成员端填写、同步到组长端） */
+export interface MemberProgress {
+  item: string;
+  percent: number;
+  note: string;
+  updatedAt: string;
+}
+
 /** 审计组成员（含组内分工） */
 export interface GroupMember {
   memberId: string;
@@ -61,6 +88,8 @@ export interface GroupMember {
   joinDate: string;
   /** 是否驻场 */
   onSite: boolean;
+  /** 事项进度（成员端填报后同步而来；组长端只读展示） */
+  progress?: MemberProgress[];
 }
 
 /** 审计组 */
@@ -83,6 +112,8 @@ export interface AuditGroup {
   /** 廉政纪律要求 */
   disciplineNote?: string;
   members: GroupMember[];
+  /** 非空表示这是从组长端同步而来的共享组（成员端只读 + 可填报自身进度） */
+  shared?: SharedMeta;
 }
 
 /** 审计项目 */
@@ -132,6 +163,8 @@ export interface AuditProject {
   createdAt: string;
   remark?: string;
   tags: string[];
+  /** 非空表示这是从组长端同步而来的共享项目（成员端只读） */
+  shared?: SharedMeta;
 }
 
 /** 工作文件类别 */

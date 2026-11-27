@@ -728,10 +728,32 @@ fn insert_group(conn: &Connection, owner: &str, v: &Json) -> CmdResult<()> {
     Ok(())
 }
 
+/// 审计组保存/修改之后的两件收尾事：
+/// 1. 回填邀请码的 group_id ——「组建审计组」第三步发出的邀请码当时组还不存在，
+///    group_id 是空的；组一保存就把这批码绑到新组上，成员端下次 sync 直接命中。
+/// 2. bump 项目版本号 —— 成员端的实时通道（SSE / 轮询）据此感知「组长改了分工」。
+fn after_group_saved(conn: &Connection, owner: &str, item: &Json) {
+    let group_id = s(item, "id");
+    let project_id = s(item, "projectId");
+    if group_id.is_empty() {
+        return;
+    }
+    if !project_id.is_empty() {
+        let _ = conn.execute(
+            "UPDATE group_invites SET group_id = ?1
+              WHERE owner_id = ?2 AND project_id = ?3 AND group_id = ''",
+            rusqlite::params![group_id, owner, project_id],
+        );
+    }
+    crate::share::bump_project_rev(&project_id);
+}
+
 #[tauri::command]
 pub fn create_group(state: State<'_, AppState>, owner_id: String, item: Json) -> CmdResult<()> {
     let conn = lock(&state);
-    insert_group(&conn, &owner_id, &item)
+    insert_group(&conn, &owner_id, &item)?;
+    after_group_saved(&conn, &owner_id, &item);
+    Ok(())
 }
 
 #[tauri::command]
@@ -751,6 +773,7 @@ pub fn update_group(state: State<'_, AppState>, owner_id: String, item: Json) ->
             owner_id
         ],
     ))?;
+    after_group_saved(&conn, &owner_id, &item);
     Ok(())
 }
 

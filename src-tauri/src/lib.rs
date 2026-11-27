@@ -8,6 +8,7 @@ mod commands;
 mod db;
 mod dict;
 mod models;
+mod share;
 
 /// 把 rusqlite 错误统一转换为可序列化的 String，便于前端直接展示
 #[macro_export]
@@ -26,10 +27,15 @@ pub fn run() {
         // 导出 Word/Excel 时弹出系统「另存为」对话框
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let dir = app
-                .path()
-                .app_data_dir()
-                .map_err(|e| format!("无法解析应用数据目录：{e}"))?;
+            // 双实例联调：设置 AUDIT_WORKSPACE_DATA_DIR 可把数据目录指到别处，
+            // 这样同一台电脑能同时跑「组长端」与「成员端」两个实例。
+            let dir = match std::env::var("AUDIT_WORKSPACE_DATA_DIR") {
+                Ok(p) if !p.trim().is_empty() => std::path::PathBuf::from(p),
+                _ => app
+                    .path()
+                    .app_data_dir()
+                    .map_err(|e| format!("无法解析应用数据目录：{e}"))?,
+            };
             std::fs::create_dir_all(&dir).ok();
             let db_path = dir.join("audit_workspace.db");
             app.manage(AppState::new(db_path).map_err(|e| e.to_string())?);
@@ -89,6 +95,21 @@ pub fn run() {
             commands::save_auditor,
             commands::delete_auditor,
             commands::restore_default_auditors,
+            // 局域网审计组同步（邀请码 / 同步服务 / 成员端客户端）
+            share::create_group_invite,
+            share::list_group_invites,
+            share::list_invite_members,
+            share::revoke_group_invite,
+            share::start_share_server,
+            share::stop_share_server,
+            share::share_server_status,
+            share::local_addresses,
+            share::probe_remote_leader,
+            share::join_remote_group,
+            share::sync_remote_group,
+            share::push_remote_progress,
+            share::start_remote_watch,
+            share::stop_remote_watch,
         ])
         .run(tauri::generate_context!())
         .expect("启动 Tauri 应用失败");

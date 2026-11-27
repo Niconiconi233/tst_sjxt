@@ -161,6 +161,18 @@ pub const DEFAULT_ITEMS: &[(&str, &str, &str, &str)] = &[
 ];
 
 /// 播种默认字典：只补缺失项，不动人工新增与已改名的条目
+///
+/// 内置项 id 形如 `bi_<category>_<parent>_<组内序号>`，序号由本文件的排列顺序决定。
+/// 因此「序号对应的 id 被占用」只可能是两种情况：该位置的内置项被人工改名（id 不变、
+/// label 变了），或该位置已被别的条目占据。两种都不应该再补插同名默认项：
+/// 前者要尊重人工改名，后者硬插会撞主键。
+///
+/// 历史教训：早先只用 `label` 判断是否存在、不看 id，用户把「跟踪审计」改名为
+/// 「专项审计」后，下次启动会尝试用同一个 id 重新插入「跟踪审计」，
+/// 抛 `UNIQUE constraint failed: dict_items.id`，Tauri setup 钩子 panic，应用直接打不开。
+///
+/// 所以新增默认条目请**追加到对应分组的末尾**，不要在中间插入，
+/// 否则后面所有条目的序号整体后移，新条目会因 id 被占用而补不进来。
 pub fn seed_defaults(conn: &Connection) -> rusqlite::Result<()> {
     let mut seq: std::collections::HashMap<(String, String), i64> = std::collections::HashMap::new();
 
@@ -179,8 +191,18 @@ pub fn seed_defaults(conn: &Connection) -> rusqlite::Result<()> {
             continue;
         }
         let id = format!("bi_{}_{}_{}", category, parent, sort);
+        let id_taken: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM dict_items WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )?;
+        if id_taken > 0 {
+            continue;
+        }
+        // OR IGNORE 兜底：并发或历史脏数据也不至于让整个应用起不来
         conn.execute(
-            "INSERT INTO dict_items (id, category, parent, label, remark, sort_order, enabled, builtin)
+            "INSERT OR IGNORE INTO dict_items
+             (id, category, parent, label, remark, sort_order, enabled, builtin)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, 1)",
             params![id, category, parent, label, remark, sort],
         )?;

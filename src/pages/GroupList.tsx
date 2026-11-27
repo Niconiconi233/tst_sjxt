@@ -117,6 +117,19 @@ export default function GroupList() {
     { title: '组长', dataIndex: 'leaderName', width: 90 },
     { title: '成员数', dataIndex: 'memberCount', width: 80, align: 'center' },
     {
+      title: '来源',
+      key: 'shared',
+      width: 90,
+      render: (_, r) =>
+        r.shared ? (
+          <Tag color="purple" style={{ fontSize: 11, marginInlineEnd: 0 }}>
+            组长同步
+          </Tag>
+        ) : (
+          <Tag style={{ fontSize: 11, marginInlineEnd: 0 }}>本机</Tag>
+        ),
+    },
+    {
       title: '状态',
       dataIndex: 'status',
       width: 90,
@@ -254,11 +267,19 @@ export default function GroupList() {
         </div>
 
         {filtered.length === 0 ? (
-          <Empty description="没有符合条件的审计组">
-            {can('group:create') && (
+          <Empty
+            description={
+              groups.length === 0 && !can('group:create')
+                ? '本机还没有审计组。如果你已凭邀请码加入组长的项目，请到「审计项目」打开该项目，点右上角「同步组长数据」把审计组拉下来。'
+                : '没有符合条件的审计组'
+            }
+          >
+            {can('group:create') ? (
               <Button type="primary" onClick={() => navigate('/groups/new')}>
                 组建审计组
               </Button>
+            ) : (
+              <Button onClick={() => navigate('/projects')}>去审计项目同步</Button>
             )}
           </Empty>
         ) : view === 'card' ? (

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Badge,
@@ -19,13 +20,16 @@ import {
   BellOutlined,
   ClockCircleOutlined,
   FileTextOutlined,
+  LinkOutlined,
   RightOutlined,
   TeamOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
 import { ProjectStatusTag } from '@/components/BizTag';
+import JoinGroupModal from '@/components/JoinGroupModal';
 import { useUserData } from '@/store/userData';
 import { usePermission } from '@/utils/permissions';
+import { isTauriRuntime } from '@/services/backend';
 import { bizColors } from '@/theme';
 import type { TodoItem } from '@/types';
 
@@ -74,6 +78,7 @@ export default function Workbench() {
   const navigate = useNavigate();
   const { projects, groups, documents, todos } = useUserData();
   const { can, isLeader, role, policy } = usePermission();
+  const [joinOpen, setJoinOpen] = useState(false);
 
   const running = projects.filter((p) => p.status === '实施中');
   const pendingDocs = documents.filter((d) => ['待复核', '复核中'].includes(d.status));
@@ -248,6 +253,11 @@ export default function Workbench() {
               >
                 起草工作文件
               </Button>
+              {isTauriRuntime() && (
+                <Button block icon={<LinkOutlined />} onClick={() => setJoinOpen(true)}>
+                  加入审计项目（凭邀请码）
+                </Button>
+              )}
               {!isLeader && (
                 <div className="text-muted" style={{ fontSize: 11, lineHeight: 1.7 }}>
                   当前角色「{role}」：{policy.summary}。
@@ -300,6 +310,8 @@ export default function Workbench() {
           </Card>
         </Col>
       </Row>
+
+      <JoinGroupModal open={joinOpen} onClose={() => setJoinOpen(false)} />
     </div>
   );
 }

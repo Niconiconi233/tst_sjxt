@@ -11,6 +11,7 @@ import {
 import type { UserDataset } from '@/mock/seed';
 import { useAuth } from '@/store/authStore';
 import { persistDataset, repo } from '@/services/repository';
+import { backend, isTauriRuntime } from '@/services/backend';
 import type { AuditDocument, AuditGroup, AuditProject, TodoItem } from '@/types';
 
 const EMPTY_DATASET: UserDataset = { projects: [], groups: [], documents: [], todos: [] };
@@ -37,6 +38,8 @@ interface UserDataValue extends UserDataset {
   removeTodo: (id: string) => void;
   /** 重置为账户初始数据 */
   resetDataset: () => Promise<void>;
+  /** 从持久层整包重载（局域网同步事件后刷新内存用） */
+  reload: () => Promise<void>;
 }
 
 const UserDataContext = createContext<UserDataValue | null>(null);
@@ -89,6 +92,33 @@ export function UserDataProvider({ children }: { children: ReactNode }) {
     // 仅在账户 id 变化时重新装载
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId]);
+
+  /**
+   * 组长端：数据装载完成后自动把局域网同步服务拉起来（best-effort）。
+   *
+   * 之前只在「邀请成员加入」弹窗打开时才启动服务，组长一离开那个页面，
+   * 成员端连接就是 Connection refused。这里改成登录即启动：
+   * - 只给名下已有项目 / 审计组的账户启动（成员端没有自己的项目，不必占端口）；
+   * - 端口被占用时由 Rust 侧自动顺延，同机开两个实例测试不会互相打架；
+   * - 失败静默：邀请弹窗里仍会显示具体原因，并提供「启动同步服务」按钮。
+   */
+  useEffect(() => {
+    if (!userId || !state.ready || !isTauriRuntime()) return;
+    if (state.dataset.projects.length === 0 && state.dataset.groups.length === 0) return;
+    void (async () => {
+      try {
+        const st = await backend.shareServerStatus();
+        if (st.running) {
+          if (st.ownerId === userId) return;
+          // 同机切换了账户：服务还挂在上一账户名下，先停再起
+          await backend.stopShareServer();
+        }
+        await backend.startShareServer(userId, 7830);
+      } catch (err) {
+        console.warn('[share] 自动启动同步服务失败', err);
+      }
+    })();
+  }, [userId, state.ready, state.dataset.projects.length, state.dataset.groups.length]);
 
   // 浏览器降级模式下由这里统一落盘
   useEffect(() => {
@@ -276,6 +306,17 @@ export function UserDataProvider({ children }: { children: ReactNode }) {
     setState({ ownerId: currentUser.id, dataset: ds, ready: true });
   }, [currentUser]);
 
+  /**
+   * 从持久层整包重载当前账户数据。
+   * 局域网同步场景：Rust 服务线程绕过前端直接写库（成员加入 / 进度回传），
+   * 页面监听到 share:* 事件后调用本方法刷新内存。
+   */
+  const reload = useCallback(async () => {
+    if (!currentUser) return;
+    const ds = await repo.loadDataset(currentUser);
+    setState({ ownerId: currentUser.id, dataset: ds, ready: true });
+  }, [currentUser]);
+
   const value = useMemo<UserDataValue>(
     () => ({
       ...state.dataset,
@@ -293,6 +334,7 @@ export function UserDataProvider({ children }: { children: ReactNode }) {
       addTodo,
       removeTodo,
       resetDataset,
+      reload,
     }),
     [
       state,
@@ -309,6 +351,7 @@ export function UserDataProvider({ children }: { children: ReactNode }) {
       addTodo,
       removeTodo,
       resetDataset,
+      reload,
     ],
   );
 

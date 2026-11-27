@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   Alert,
@@ -10,9 +10,12 @@ import {
   Descriptions,
   Empty,
   Input,
+  InputNumber,
+  Modal,
   Popconfirm,
   Row,
   Select,
+  Slider,
   Space,
   Table,
   Tabs,
@@ -29,17 +32,23 @@ import {
   EnvironmentOutlined,
   FileAddOutlined,
   SafetyCertificateOutlined,
+  SyncOutlined,
   TeamOutlined,
   UserAddOutlined,
 } from '@ant-design/icons';
 import { AuditorCell, RoleTag } from '@/components/BizTag';
 import AuditorPicker from '@/components/AuditorPicker';
+import InviteMembersModal from '@/components/InviteMembersModal';
+import dayjs from 'dayjs';
 import { useUserData } from '@/store/userData';
 import { useDict } from '@/store/dictStore';
 import { usePermission } from '@/utils/permissions';
 import { useAuditors } from '@/store/auditorStore';
+import { useAuth } from '@/store/authStore';
+import { backend, isTauriRuntime } from '@/services/backend';
+import { applyRemoteSnapshot } from '@/utils/sharedSync';
 import { bizColors } from '@/theme';
-import type { Auditor, GroupMember, GroupRole } from '@/types';
+import type { AuditGroup, AuditProject, Auditor, GroupMember, GroupRole, MemberProgress } from '@/types';
 
 const STATUS_COLOR: Record<string, string> = {
   组建中: '#8a94a6',
@@ -59,18 +68,115 @@ export default function GroupDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { message } = App.useApp();
-  const { groups, documents, updateGroup, removeGroup } = useUserData();
+  const { groups, projects, documents, updateGroup, updateProject, addGroup, addProject, removeGroup, reload } =
+    useUserData();
   const { labels } = useDict();
   const { auditors } = useAuditors();
+  const { currentUser } = useAuth();
   const { can } = usePermission();
   const roles = labels('role');
   const [members, setMembers] = useState<GroupMember[] | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [progressOpen, setProgressOpen] = useState(false);
+  const [progressDraft, setProgressDraft] = useState<MemberProgress[]>([]);
+  const [syncing, setSyncing] = useState(false);
 
   const group = useMemo(() => groups.find((g) => g.id === id), [id, groups]);
   const data = members ?? group?.members ?? [];
   const groupDocs = useMemo(() => documents.filter((d) => d.groupId === id), [id, documents]);
+  const groupProject = useMemo(
+    () => projects.find((p) => p.id === group?.projectId),
+    [projects, group?.projectId],
+  );
+  /** 成员端：这是从组长同步来的共享组 */
+  const isShared = Boolean(group?.shared);
+  const shared = group?.shared;
+
+  /* 局域网同步：服务端直接写库，收到事件后整包刷新内存 */
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let un1: (() => void) | null = null;
+    let un2: (() => void) | null = null;
+    void (async () => {
+      try {
+        const { listen } = await import('@tauri-apps/api/event');
+        un1 = (await listen('share:member-joined', () => void reload())) as unknown as () => void;
+        un2 = (await listen('share:progress-updated', () => void reload())) as unknown as () => void;
+      } catch {
+        /* 非桌面环境 */
+      }
+    })();
+    return () => {
+      un1?.();
+      un2?.();
+    };
+  }, [reload]);
+
+  /**
+   * 邀请弹窗只用到项目的 id 与名称。组引用的项目若不在当前账户的项目列表里
+   * （跨账户的历史数据、或项目已被删除），也必须能打开弹窗——否则按钮点了毫无反应，
+   * 而成员端会一直 Connection refused（服务根本没启动）。
+   */
+  const inviteProject = useMemo<AuditProject>(
+    () =>
+      groupProject ??
+      ({
+        id: group?.projectId ?? '',
+        name: group?.projectName ?? '审计项目',
+      } as AuditProject),
+    [groupProject, group?.projectId, group?.projectName],
+  );
+
+  /** 我的成员记录（共享组按加入时映射的本机名册 id 定位） */
+  const myMember = useMemo(() => {
+    if (!isShared || !group) return undefined;
+    return (
+      group.members.find((m) => m.memberId === shared?.selfAuditorId) ??
+      group.members.find((m) => m.auditor.name === currentUser?.name)
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isShared, group, shared?.selfAuditorId, currentUser?.name]);
+
+  /* ---------------- 成员端：订阅组长端变化（SSE 主推 + 轮询保底） ---------------- */
+
+  // 用 ref 拿「最新的刷新函数」，避免把整个 effect 绑在回调身份上反复重订阅
+  const refreshRef = useRef<((silent?: boolean) => Promise<void>) | null>(null);
+
+  useEffect(() => {
+    if (!isShared || !shared || !isTauriRuntime()) return;
+    let alive = true;
+    let un: (() => void) | null = null;
+    let pending: ReturnType<typeof setTimeout> | null = null;
+    void backend.startRemoteWatch(shared.host, shared.code, shared.memberToken).catch(() => {});
+
+    void (async () => {
+      try {
+        const { listen } = await import('@tauri-apps/api/event');
+        const off = await listen('share:remote-change', () => {
+          // 合并抖动：800ms 内的多条事件只触发一次静默刷新
+          if (pending) clearTimeout(pending);
+          pending = setTimeout(() => {
+            pending = null;
+            if (alive) void refreshRef.current?.(true);
+          }, 800);
+        });
+        if (alive) un = off as unknown as () => void;
+        else off();
+      } catch {
+        /* 非桌面环境 */
+      }
+    })();
+
+    return () => {
+      alive = false;
+      if (pending) clearTimeout(pending);
+      un?.();
+      void backend.stopRemoteWatch().catch(() => {});
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isShared, shared?.host, shared?.code, shared?.memberToken]);
 
   if (!group) {
     return (
@@ -167,6 +273,29 @@ export default function GroupDetail() {
           <span className="text-muted">—</span>
         ),
     },
+    {
+      title: '事项进度',
+      key: 'progress',
+      width: 230,
+      render: (_, r) => {
+        const ps = r.progress ?? [];
+        if (!ps.length) return <span className="text-muted">未填报</span>;
+        return (
+          <Space size={4} wrap>
+            {ps.map((p) => (
+              <Tag
+                key={p.item}
+                color={p.percent >= 100 ? 'green' : 'blue'}
+                style={{ fontSize: 11, marginInlineEnd: 0 }}
+                title={`${p.note || '无备注'} · ${p.updatedAt}`}
+              >
+                {p.item} {p.percent}%
+              </Tag>
+            ))}
+          </Space>
+        );
+      },
+    },
     ...(editing
       ? [
           {
@@ -247,6 +376,87 @@ export default function GroupDetail() {
     { title: '更新时间', dataIndex: 'updatedAt', width: 130 },
   ];
 
+  /* ---------------- 共享组（成员端）---------------- */
+
+  /**
+   * 拉取组长端最新项目 / 组快照，落回本机（保留共享元数据与本机进度）。
+   * silent = true 时由实时通道触发：不转圈、不弹提示，失败静默。
+   */
+  const refreshFromLeader = async (silent = false) => {
+    if (!shared) return;
+    if (!silent) setSyncing(true);
+    try {
+      const resp = await backend.syncRemoteGroup(shared.host, shared.code, shared.memberToken);
+      const res = applyRemoteSnapshot({
+        resp,
+        meta: shared,
+        myName: currentUser?.name,
+        projects,
+        groups,
+        addProject,
+        updateProject,
+        addGroup,
+        updateGroup,
+      });
+      if (!silent) {
+        message.success(
+          res.groupId
+            ? '已同步组长端最新的项目与审计组'
+            : '已同步项目；组长还没保存审计组，保存后再刷新即可',
+        );
+      }
+    } catch (err) {
+      if (!silent) message.error(String(err));
+    } finally {
+      if (!silent) setSyncing(false);
+    }
+  };
+  refreshRef.current = refreshFromLeader;
+
+  /** 打开进度填报：行 = 负责事项 ∪ 已填报事项 */
+  const openProgress = () => {
+    const items = [
+      ...new Set([...(myMember?.responsibleItems ?? []), ...(myMember?.progress ?? []).map((p) => p.item)]),
+    ];
+    if (!items.length) {
+      message.info('组长还没有给你分配审计事项，可先刷新组长数据');
+      return;
+    }
+    const cur = myMember?.progress ?? [];
+    setProgressDraft(items.map((item) => cur.find((p) => p.item === item) ?? { item, percent: 0, note: '', updatedAt: '' }));
+    setProgressOpen(true);
+  };
+
+  /** 保存进度到本机；push = 同时推送给组长 */
+  const saveProgress = async (push: boolean) => {
+    if (!myMember || !group) return;
+    const stamp = dayjs().format('YYYY-MM-DD HH:mm');
+    const nextMembers = (members ?? group.members).map((m) =>
+      m.memberId === myMember.memberId
+        ? { ...m, progress: progressDraft.map((p) => ({ ...p, updatedAt: stamp })) }
+        : m,
+    );
+    updateGroup(group.id, { members: nextMembers, memberCount: nextMembers.length });
+    setMembers(null);
+    if (push && shared) {
+      try {
+        const resp = await backend.pushRemoteProgress(
+          shared.host,
+          shared.code,
+          progressDraft.map((p) => ({ item: p.item, percent: p.percent, note: p.note })),
+          shared.memberToken,
+        );
+        updateGroup(group.id, { shared: { ...shared, lastSyncAt: resp.syncedAt || stamp } });
+        message.success('进度已同步到组长端');
+      } catch (err) {
+        message.warning(`本机已保存，但同步失败：${String(err)}（组长端需开机并保持系统运行）`);
+      }
+    } else {
+      message.success('进度已保存到本机');
+    }
+    setProgressOpen(false);
+  };
+
   return (
     <div className="page">
       {/* ---------- 头部 ---------- */}
@@ -265,6 +475,11 @@ export default function GroupDetail() {
               <Tag style={{ fontSize: 11, marginInlineEnd: 0 }}>
                 {group.memberCount} 人
               </Tag>
+              {isShared && (
+                <Tag color="purple" style={{ fontSize: 11, marginInlineEnd: 0 }}>
+                  组长同步 · 只读
+                </Tag>
+              )}
             </h3>
             <div className="detail-hero__meta">
               <span>所属项目：{group.projectName}</span>
@@ -274,10 +489,29 @@ export default function GroupDetail() {
               <span>
                 {group.establishDate} ~ {group.planEndDate}
               </span>
+              {isShared && shared && (
+                <span>
+                  组长：{shared.leaderName} · 最近同步：{shared.lastSyncAt ?? '从未'}
+                </span>
+              )}
             </div>
           </div>
           <Space>
-            {can('group:edit') && (
+            {isShared && (
+              <>
+                <Button
+                  icon={<SyncOutlined spin={syncing} />}
+                  loading={syncing}
+                  onClick={() => void refreshFromLeader()}
+                >
+                  刷新组长数据
+                </Button>
+                <Button type="primary" icon={<CheckCircleOutlined />} onClick={openProgress}>
+                  填报我的进度
+                </Button>
+              </>
+            )}
+            {!isShared && can('group:edit') && (
             <Button
               icon={<EditOutlined />}
               onClick={() => {
@@ -297,12 +531,28 @@ export default function GroupDetail() {
               {editing ? '保存分工' : '调整分工'}
             </Button>
             )}
-            {can('group:edit') && (
-              <Button icon={<UserAddOutlined />} onClick={() => setPickerOpen(true)}>
-                增补成员
-              </Button>
+            {!isShared && can('group:edit') && (
+              <>
+                <Button icon={<UserAddOutlined />} onClick={() => setPickerOpen(true)}>
+                  增补成员
+                </Button>
+                {isTauriRuntime() && (
+                  <Button
+                    icon={<TeamOutlined />}
+                    onClick={() => {
+                      if (!inviteProject.id) {
+                        message.warning('该审计组没有关联到审计项目，无法生成邀请码；请从审计项目页重新组建审计组');
+                        return;
+                      }
+                      setInviteOpen(true);
+                    }}
+                  >
+                    邀请成员加入
+                  </Button>
+                )}
+              </>
             )}
-            {can('doc:create') && (
+            {!isShared && can('doc:create') && (
               <Button
                 icon={<FileAddOutlined />}
                 onClick={() => navigate(`/documents/new?project=${group.projectId}&group=${group.id}`)}
@@ -310,7 +560,7 @@ export default function GroupDetail() {
                 起草文件
               </Button>
             )}
-            {can('group:delete') && (
+            {!isShared && can('group:delete') && (
               <Popconfirm
                 title="撤销该审计组？"
                 description="审计组将被删除，已关联的工作文件会解除关联但不会被删除。"
@@ -450,7 +700,7 @@ export default function GroupDetail() {
               label: `组内文件（${groupDocs.length}）`,
               children: (
                 <div>
-                  {can('doc:create') && (
+                  {!isShared && can('doc:create') && (
                     <div style={{ marginBottom: 10 }}>
                       <Button
                         size="small"
@@ -517,9 +767,77 @@ export default function GroupDetail() {
             })),
           ]);
           setPickerOpen(false);
-          if (added.length) message.success(`已增补 ${added.length} 名成员（演示，未持久化）`);
+          if (added.length) message.success(`已增补 ${added.length} 名成员，记得「保存分工」`);
         }}
       />
+
+      {!isShared && group && (
+        <InviteMembersModal
+          open={inviteOpen}
+          onClose={() => setInviteOpen(false)}
+          project={inviteProject}
+          group={group}
+          onGroupChanged={() => void reload()}
+        />
+      )}
+
+      <Modal
+        title="填报我的审计事项进度"
+        open={progressOpen}
+        onCancel={() => setProgressOpen(false)}
+        width={560}
+        footer={
+          <Space>
+            <Button onClick={() => void saveProgress(false)}>保存到本机</Button>
+            <Button type="primary" onClick={() => void saveProgress(true)}>
+              同步到组长
+            </Button>
+          </Space>
+        }
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="「同步到组长」会把进度推送到组长电脑；组长端未开机时可以先「保存到本机」，之后再同步。"
+        />
+        {progressDraft.map((row, idx) => (
+          <div key={row.item} style={{ marginBottom: 16 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontWeight: 500, fontSize: 13 }}>{row.item}</span>
+              <InputNumber
+                size="small"
+                min={0}
+                max={100}
+                value={row.percent}
+                onChange={(v) =>
+                  setProgressDraft((prev) =>
+                    prev.map((p, i) => (i === idx ? { ...p, percent: v ?? 0 } : p)),
+                  )
+                }
+                style={{ width: 80 }}
+                addonAfter="%"
+              />
+            </div>
+            <Slider
+              value={row.percent}
+              onChange={(v) =>
+                setProgressDraft((prev) => prev.map((p, i) => (i === idx ? { ...p, percent: v } : p)))
+              }
+            />
+            <Input
+              size="small"
+              placeholder="进度说明（可选）"
+              value={row.note}
+              onChange={(e) =>
+                setProgressDraft((prev) =>
+                  prev.map((p, i) => (i === idx ? { ...p, note: e.target.value } : p)),
+                )
+              }
+            />
+          </div>
+        ))}
+      </Modal>
     </div>
   );
 }

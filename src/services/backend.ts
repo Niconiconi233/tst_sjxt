@@ -44,6 +44,56 @@ export interface DictFilePayload {
   dataBase64: string;
 }
 
+/** 组长端邀请码（Rust share::InviteInfo） */
+export interface InviteInfo {
+  id: string;
+  ownerId: string;
+  projectId: string;
+  groupId: string;
+  code: string;
+  /** 是否已有人使用（多人码看 usedCount） */
+  used: boolean;
+  usedBy?: string;
+  usedAt?: string;
+  revoked: boolean;
+  createdAt: string;
+  expiresAt: string;
+  /** 名额上限：0 = 不限人数 */
+  maxUses: number;
+  /** 已加入人数 */
+  usedCount: number;
+}
+
+/** 组长端「通过邀请码加入的成员」列表项 */
+export interface InviteMemberRow {
+  code: string;
+  auditorId: string;
+  joinedAt: string;
+  name: string;
+  department: string;
+  title: string;
+  phone: string;
+}
+
+/** join / sync 的响应（Rust handle_join） */
+export interface JoinResponse {
+  ok: boolean;
+  auditorId: string;
+  created: boolean;
+  memberAdded: boolean;
+  project: Record<string, unknown> | null;
+  group: Record<string, unknown> | null;
+  leaderName: string;
+  orgName: string;
+  serverTime: string;
+  /** 本人身份令牌（多人邀请码靠它区分成员） */
+  memberToken?: string;
+  usedCount?: number;
+  maxUses?: number;
+  /** 组长端数据版本号：变化即代表成员端该刷新 */
+  rev?: number;
+}
+
 export const backend = {
   available: isTauriRuntime(),
 
@@ -73,6 +123,39 @@ export const backend = {
   saveAuditor: (item: AuditorRecord) => call<AuditorRecord>('save_auditor', { item }),
   deleteAuditor: (id: string) => call<void>('delete_auditor', { id }),
   restoreDefaultAuditors: () => call<AuditorRecord[]>('restore_default_auditors'),
+
+  /* 局域网审计组同步（邀请码 / 同步服务 / 成员端客户端） */
+  createGroupInvite: (ownerId: string, projectId: string, groupId: string, maxUses = 0) =>
+    call<InviteInfo>('create_group_invite', { ownerId, projectId, groupId, maxUses }),
+  listGroupInvites: (ownerId: string, projectId: string) =>
+    call<InviteInfo[]>('list_group_invites', { ownerId, projectId }),
+  listInviteMembers: (ownerId: string, projectId: string) =>
+    call<InviteMemberRow[]>('list_invite_members', { ownerId, projectId }),
+  revokeGroupInvite: (ownerId: string, inviteId: string) =>
+    call<void>('revoke_group_invite', { ownerId, inviteId }),
+  startShareServer: (ownerId: string, port: number) =>
+    call<number>('start_share_server', { ownerId, port }),
+  stopShareServer: () => call<void>('stop_share_server'),
+  shareServerStatus: () =>
+    call<{ running: boolean; port: number; ownerId: string }>('share_server_status'),
+  localAddresses: () => call<string[]>('local_addresses'),
+  probeRemoteLeader: (host: string) => call<Record<string, unknown>>('probe_remote_leader', { host }),
+  joinRemoteGroup: (host: string, code: string, profile: Record<string, unknown>) =>
+    call<JoinResponse>('join_remote_group', { host, code, profile }),
+  /** token：加入时拿到的 memberToken，用于定位「我」；老数据可省略 */
+  syncRemoteGroup: (host: string, code: string, token?: string) =>
+    call<JoinResponse>('sync_remote_group', { host, code, token }),
+  pushRemoteProgress: (host: string, code: string, updates: Record<string, unknown>[], token?: string) =>
+    call<{ ok: boolean; syncedAt: string; rev?: number }>('push_remote_progress', {
+      host,
+      code,
+      token,
+      updates,
+    }),
+  /** 订阅组长端变化：SSE 长连接，失败自动降级为轮询（事件名 share:remote-change） */
+  startRemoteWatch: (host: string, code: string, token?: string) =>
+    call<void>('start_remote_watch', { host, code, token }),
+  stopRemoteWatch: () => call<void>('stop_remote_watch'),
 
   /* 账户 */
   listUsers: () => call<SystemUser[]>('list_users'),
